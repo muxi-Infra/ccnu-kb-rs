@@ -75,6 +75,10 @@ impl DocumentRow {
         }
     }
 
+    pub fn is_attachment(&self) -> bool {
+        self.doc_type == "attachment" || self.doc_id.starts_with("ATT-")
+    }
+
     pub fn published_date_string(&self) -> Option<String> {
         self.published_date
             .map(|date| date.format("%Y-%m-%d").to_string())
@@ -112,6 +116,16 @@ pub struct Counts {
 }
 
 #[derive(Debug, Clone)]
+pub struct DocumentContext {
+    pub title_normalized: String,
+    pub source: String,
+    pub published_date: Option<String>,
+    pub summary: String,
+    pub key_facts: Vec<String>,
+    pub parent_doc_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ChunkRecord {
     pub chunk_id: String,
     pub doc_id: String,
@@ -138,6 +152,12 @@ pub struct ChunkRecord {
     pub parent_doc_id: Option<String>,
     pub audience: Vec<String>,
     pub topic_tags: Vec<String>,
+    pub summary: String,
+    pub key_facts: Vec<String>,
+    pub parent_title: Option<String>,
+    pub parent_source: Option<String>,
+    pub parent_published_date: Option<String>,
+    pub is_attachment: bool,
 }
 
 const DOCUMENT_SELECT: &str = r#"
@@ -226,6 +246,84 @@ pub async fn document_type_map(pool: &PgPool) -> Result<HashMap<String, String>>
             .fetch_all(pool)
             .await?;
     Ok(rows.into_iter().collect())
+}
+
+type DocumentContextRow = (
+    String,
+    String,
+    String,
+    Option<NaiveDate>,
+    String,
+    Value,
+    Option<String>,
+);
+
+pub async fn document_context_map(pool: &PgPool) -> Result<HashMap<String, DocumentContext>> {
+    let rows: Vec<DocumentContextRow> = sqlx::query_as(
+        "SELECT doc_id, title_normalized, source, published_date, summary, key_facts, parent_doc_id
+             FROM documents",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                doc_id,
+                title_normalized,
+                source,
+                published_date,
+                summary,
+                key_facts,
+                parent_doc_id,
+            )| {
+                let key_facts = key_facts
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (
+                    doc_id,
+                    DocumentContext {
+                        title_normalized,
+                        source,
+                        published_date: published_date
+                            .map(|date| date.format("%Y-%m-%d").to_string()),
+                        summary,
+                        key_facts,
+                        parent_doc_id,
+                    },
+                )
+            },
+        )
+        .collect())
+}
+
+pub async fn get_attachment_links(
+    pool: &PgPool,
+    parent_ids: &[String],
+) -> Result<HashMap<String, Vec<String>>> {
+    if parent_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT parent_doc_id, attachment_doc_id
+         FROM doc_attachments
+         WHERE parent_doc_id = ANY($1) AND attachment_doc_id IS NOT NULL",
+    )
+    .bind(parent_ids.to_vec())
+    .fetch_all(pool)
+    .await?;
+    let mut links: HashMap<String, Vec<String>> = HashMap::new();
+    for (parent, child) in rows {
+        links.entry(parent).or_default().push(child);
+    }
+    Ok(links)
 }
 
 pub async fn current_doc_map(pool: &PgPool) -> Result<HashMap<String, bool>> {

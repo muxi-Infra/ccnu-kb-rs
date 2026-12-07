@@ -189,6 +189,7 @@ async fn import_documents(pool: &PgPool, delivery_dir: &Path) -> Result<ImportRe
 async fn load_core_chunks(pool: &PgPool, delivery_dir: &Path) -> Result<Vec<ChunkRecord>> {
     let type_map = db::document_type_map(pool).await?;
     let current_map = db::current_doc_map(pool).await?;
+    let context_map = db::document_context_map(pool).await?;
     let path = delivery_dir.join("chunks.jsonl.gz");
     let reader = open_jsonl(&path)?;
     let mut chunks = Vec::new();
@@ -203,7 +204,12 @@ async fn load_core_chunks(pool: &PgPool, delivery_dir: &Path) -> Result<Vec<Chun
         if clean_string(&chunk, "knowledge_pool") != CORE_POOL {
             continue;
         }
-        chunks.push(chunk_to_record(&chunk, &type_map, &current_map));
+        chunks.push(chunk_to_record(
+            &chunk,
+            &type_map,
+            &current_map,
+            &context_map,
+        ));
         if chunks.len() % 10_000 == 0 {
             tracing::info!(chunks = chunks.len(), "core chunks loaded");
         }
@@ -331,11 +337,12 @@ fn dedupe_key(chunk: &ChunkRecord) -> String {
         return chunk.chunk_id.clone();
     }
     format!(
-        "{text}\x1f{}\x1f{}\x1f{}\x1f{}",
+        "{text}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
         chunk.title_normalized.trim(),
         chunk.section_heading.trim(),
         chunk.knowledge_pool,
         chunk.visibility,
+        chunk.parent_doc_id.as_deref().unwrap_or(""),
     )
 }
 
@@ -358,10 +365,16 @@ fn chunk_to_record(
     chunk: &Value,
     type_map: &HashMap<String, String>,
     current_map: &HashMap<String, bool>,
+    context_map: &HashMap<String, db::DocumentContext>,
 ) -> ChunkRecord {
     let doc_id = clean_string(chunk, "doc_id");
     let is_current = current_map.get(&doc_id).copied().unwrap_or(true);
     let doc_type = clean_string(chunk, "doc_type");
+    let is_attachment = doc_type == "attachment" || doc_id.starts_with("ATT-");
+    let context = context_map.get(&doc_id);
+    let parent = context
+        .and_then(|context| context.parent_doc_id.as_ref())
+        .and_then(|parent_id| context_map.get(parent_id));
     let refined = type_map
         .get(&doc_id)
         .cloned()
@@ -370,8 +383,23 @@ fn chunk_to_record(
     let text = clean_string(chunk, "text");
     let embed_text = {
         let value = clean_string(chunk, "embed_text");
-        if value.is_empty() {
+        let value = if value.is_empty() {
             text.clone()
+        } else {
+            value
+        };
+        if is_attachment {
+            if let (Some(parent), Some(parent_title)) =
+                (parent, parent.as_ref().map(|p| p.title_normalized.as_str()))
+            {
+                format!(
+                    "[父通知：{parent_title} | 来源：{} | 日期：{}]\n{value}",
+                    parent.source,
+                    parent.published_date.as_deref().unwrap_or("")
+                )
+            } else {
+                value
+            }
         } else {
             value
         }
@@ -403,6 +431,16 @@ fn chunk_to_record(
         parent_doc_id: optional_text(chunk, "parent_doc_id"),
         audience: string_array(chunk, "audience"),
         topic_tags: string_array(chunk, "topic_tags"),
+        summary: context
+            .map(|context| context.summary.clone())
+            .unwrap_or_default(),
+        key_facts: context
+            .map(|context| context.key_facts.clone())
+            .unwrap_or_default(),
+        parent_title: parent.map(|parent| parent.title_normalized.clone()),
+        parent_source: parent.map(|parent| parent.source.clone()),
+        parent_published_date: parent.and_then(|parent| parent.published_date.clone()),
+        is_attachment,
     }
 }
 
@@ -665,6 +703,12 @@ mod tests {
             parent_doc_id: None,
             audience: vec![],
             topic_tags: vec![],
+            summary: String::new(),
+            key_facts: vec![],
+            parent_title: None,
+            parent_source: None,
+            parent_published_date: None,
+            is_attachment: false,
         }
     }
 

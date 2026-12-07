@@ -41,6 +41,12 @@ fn chunk(
         parent_doc_id: None,
         audience: vec!["本科生".to_string()],
         topic_tags: tags.iter().map(|tag| tag.to_string()).collect(),
+        summary: String::new(),
+        key_facts: vec![],
+        parent_title: None,
+        parent_source: None,
+        parent_published_date: None,
+        is_attachment: false,
     }
 }
 
@@ -91,6 +97,7 @@ fn natural_language_query_matches_and_excludes_isolated() {
         &QuerySpec {
             request: &request,
             allowed_visibilities: &["public", "project"],
+            attachment_intent: false,
         },
     )
     .unwrap();
@@ -116,6 +123,7 @@ fn keyword_all_and_phrase_match() {
         &QuerySpec {
             request: &request,
             allowed_visibilities: &["public", "project"],
+            attachment_intent: false,
         },
     )
     .unwrap();
@@ -135,6 +143,7 @@ fn isolated_document_is_not_returned() {
         &QuerySpec {
             request: &request,
             allowed_visibilities: &["public", "project"],
+            attachment_intent: false,
         },
     )
     .unwrap();

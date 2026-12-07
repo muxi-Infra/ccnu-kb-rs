@@ -32,6 +32,11 @@ pub struct Fields {
     pub topic_tags: Field,
     pub section_heading: Field,
     pub text: Field,
+    pub summary: Field,
+    pub key_facts: Field,
+    pub parent_title: Field,
+    pub parent_source: Field,
+    pub is_attachment: Field,
     pub knowledge_pool: Field,
     pub visibility: Field,
     pub doc_type_refined: Field,
@@ -169,6 +174,14 @@ fn build_schema() -> (Schema, Fields) {
     let topic_tags = builder.add_text_field("topic_tags", text_options(true));
     let section_heading = builder.add_text_field("section_heading", text_options(true));
     let text = builder.add_text_field("text", text_options(true));
+    let summary = builder.add_text_field("summary", text_options(true));
+    let key_facts = builder.add_text_field("key_facts", text_options(true));
+    let parent_title = builder.add_text_field("parent_title", text_options(true));
+    let parent_source = builder.add_text_field("parent_source", text_options(true));
+    let is_attachment = builder.add_bool_field(
+        "is_attachment",
+        NumericOptions::default().set_indexed().set_fast(),
+    );
     let knowledge_pool = builder.add_text_field("knowledge_pool", STRING | FAST);
     let visibility = builder.add_text_field("visibility", STRING | FAST);
     let doc_type_refined = builder.add_text_field("doc_type_refined", STRING | FAST);
@@ -195,6 +208,11 @@ fn build_schema() -> (Schema, Fields) {
             topic_tags,
             section_heading,
             text,
+            summary,
+            key_facts,
+            parent_title,
+            parent_source,
+            is_attachment,
             knowledge_pool,
             visibility,
             doc_type_refined,
@@ -227,6 +245,11 @@ fn fields_from_schema(schema: &Schema) -> Result<Fields> {
         topic_tags: schema.get_field("topic_tags")?,
         section_heading: schema.get_field("section_heading")?,
         text: schema.get_field("text")?,
+        summary: schema.get_field("summary")?,
+        key_facts: schema.get_field("key_facts")?,
+        parent_title: schema.get_field("parent_title")?,
+        parent_source: schema.get_field("parent_source")?,
+        is_attachment: schema.get_field("is_attachment")?,
         knowledge_pool: schema.get_field("knowledge_pool")?,
         visibility: schema.get_field("visibility")?,
         doc_type_refined: schema.get_field("doc_type_refined")?,
@@ -248,6 +271,17 @@ fn to_document(fields: Fields, chunk: &ChunkRecord) -> TantivyDocument {
     }
     document.add_text(fields.section_heading, &chunk.section_heading);
     document.add_text(fields.text, &chunk.text);
+    document.add_text(fields.summary, &chunk.summary);
+    for fact in &chunk.key_facts {
+        document.add_text(fields.key_facts, fact);
+    }
+    if let Some(parent_title) = chunk.parent_title.as_deref() {
+        document.add_text(fields.parent_title, parent_title);
+    }
+    if let Some(parent_source) = chunk.parent_source.as_deref() {
+        document.add_text(fields.parent_source, parent_source);
+    }
+    document.add_bool(fields.is_attachment, chunk.is_attachment);
     document.add_text(fields.knowledge_pool, &chunk.knowledge_pool);
     document.add_text(fields.visibility, &chunk.visibility);
     document.add_text(fields.doc_type_refined, &chunk.doc_type_refined);
