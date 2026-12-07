@@ -62,6 +62,7 @@ pub struct DocumentRow {
     pub is_latest_in_series: bool,
     pub latest_in_series_doc_id: Option<String>,
     pub parse_status: Option<String>,
+    pub is_current: bool,
     pub extra: Value,
 }
 
@@ -132,6 +133,7 @@ pub struct ChunkRecord {
     pub published_date: Option<String>,
     pub temporal_type: String,
     pub is_latest_in_series: bool,
+    pub is_current: bool,
     pub visibility: String,
     pub parent_doc_id: Option<String>,
     pub audience: Vec<String>,
@@ -143,7 +145,9 @@ SELECT doc_id, doc_type, doc_type_refined, title_raw, title_normalized, summary,
        body_clean, url, host, source, org_group, authority_tier, knowledge_pool,
        visibility, published_date, audience, topic_tags, key_facts, content_hash,
        parent_doc_id, series_id, is_latest_in_series, latest_in_series_doc_id,
-       parse_status, extra
+       parse_status,
+       (series_id IS NULL OR latest_in_series_doc_id IS NULL OR latest_in_series_doc_id = doc_id) AS is_current,
+       extra
 FROM documents
 "#;
 
@@ -221,5 +225,16 @@ pub async fn document_type_map(pool: &PgPool) -> Result<HashMap<String, String>>
         sqlx::query_as("SELECT doc_id, doc_type_refined FROM documents")
             .fetch_all(pool)
             .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn current_doc_map(pool: &PgPool) -> Result<HashMap<String, bool>> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT doc_id,
+                (series_id IS NULL OR latest_in_series_doc_id IS NULL OR latest_in_series_doc_id = doc_id)
+         FROM documents",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(rows.into_iter().collect())
 }

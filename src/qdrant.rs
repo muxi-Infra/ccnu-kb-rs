@@ -30,6 +30,12 @@ pub struct QdrantHit {
     pub payload: Value,
 }
 
+#[derive(Debug, Clone)]
+pub struct ScrolledPoint {
+    pub id: String,
+    pub payload: Value,
+}
+
 impl QdrantClient {
     pub fn new(config: &Config) -> Self {
         let http = Client::builder()
@@ -89,6 +95,69 @@ impl QdrantClient {
         }
         if !distance.eq_ignore_ascii_case("cosine") {
             bail!("qdrant collection distance must be Cosine, got {distance}");
+        }
+        Ok(())
+    }
+
+    pub async fn scroll_all(&self, name: &str) -> Result<Vec<ScrolledPoint>> {
+        let mut points = Vec::new();
+        let mut offset: Option<Value> = None;
+        loop {
+            let mut body = json!({
+                "limit": 1000,
+                "with_payload": true,
+                "with_vector": false,
+            });
+            if let Some(offset) = offset.as_ref() {
+                body["offset"] = offset.clone();
+            }
+            let path = format!("/collections/{name}/points/scroll");
+            let response = self.send_json(Method::POST, &path, &body).await?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                bail!("qdrant scroll failed with {status}: {text}");
+            }
+            let value: Value = response.json().await?;
+            let result = value
+                .get("result")
+                .context("qdrant scroll response has no result")?;
+            if let Some(page) = result.get("points").and_then(Value::as_array) {
+                for item in page {
+                    let Some(id) = item.get("id") else {
+                        continue;
+                    };
+                    points.push(ScrolledPoint {
+                        id: id
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| id.to_string()),
+                        payload: item.get("payload").cloned().unwrap_or(Value::Null),
+                    });
+                }
+            }
+            offset = result
+                .get("next_page_offset")
+                .cloned()
+                .filter(|value| !value.is_null());
+            if offset.is_none() {
+                break;
+            }
+        }
+        Ok(points)
+    }
+
+    pub async fn delete_points(&self, name: &str, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let path = format!("/collections/{name}/points/delete?wait=true");
+        let body = json!({ "points": ids });
+        let response = self.send_json(Method::POST, &path, &body).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            bail!("qdrant delete failed with {status}: {text}");
         }
         Ok(())
     }
@@ -240,6 +309,7 @@ pub fn chunk_payload(chunk: &ChunkRecord) -> Value {
         "published_date": chunk.published_date,
         "temporal_type": chunk.temporal_type,
         "is_latest_in_series": chunk.is_latest_in_series,
+        "is_current": chunk.is_current,
         "visibility": chunk.visibility,
         "parent_doc_id": chunk.parent_doc_id,
         "audience": chunk.audience,

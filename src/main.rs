@@ -25,6 +25,7 @@ enum Command {
     Serve,
     Import(ImportArgs),
     Reembed,
+    PruneVectors,
     Verify,
     Counts,
     Openapi,
@@ -50,6 +51,7 @@ async fn main() -> Result<()> {
         Command::Serve => serve().await,
         Command::Import(args) => run_import(args).await,
         Command::Reembed => run_reembed().await,
+        Command::PruneVectors => run_prune_vectors().await,
         Command::Verify => verify().await,
         Command::Counts => counts().await,
         Command::Openapi => {
@@ -102,6 +104,43 @@ async fn run_reembed() -> Result<()> {
     logging::init(&config)?;
     let chunks = import::reembed(&config).await?;
     println!("reembedded={chunks}");
+    Ok(())
+}
+
+async fn run_prune_vectors() -> Result<()> {
+    let config = Config::from_env()?;
+    logging::init(&config)?;
+    let canonical = import::canonical_chunk_ids(&config).await?;
+    let qdrant = QdrantClient::new(&config);
+    let before = qdrant.count(&config.qdrant_collection).await?;
+    let points = qdrant.scroll_all(&config.qdrant_collection).await?;
+    let mut remove = Vec::new();
+    for point in &points {
+        let Some(chunk_id) = point
+            .payload
+            .get("chunk_id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if !canonical.contains(chunk_id) {
+            remove.push(point.id.clone());
+        }
+    }
+    for batch in remove.chunks(500) {
+        qdrant
+            .delete_points(&config.qdrant_collection, batch)
+            .await?;
+    }
+    let after = qdrant.count(&config.qdrant_collection).await?;
+    println!(
+        "canonical={} scanned={} removed={} before={} after={}",
+        canonical.len(),
+        points.len(),
+        remove.len(),
+        before,
+        after
+    );
     Ok(())
 }
 

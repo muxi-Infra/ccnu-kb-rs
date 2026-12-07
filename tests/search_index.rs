@@ -36,6 +36,7 @@ fn chunk(
         published_date: Some("2024-01-01".to_string()),
         temporal_type: "annual".to_string(),
         is_latest_in_series: true,
+        is_current: true,
         visibility: visibility.to_string(),
         parent_doc_id: None,
         audience: vec!["本科生".to_string()],

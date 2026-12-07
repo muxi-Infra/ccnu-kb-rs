@@ -56,3 +56,6 @@ verify:
 
 counts:
     docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker counts
+
+prune-vectors:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker prune-vectors

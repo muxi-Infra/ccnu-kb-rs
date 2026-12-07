@@ -76,10 +76,17 @@ struct AttachmentRecord {
     has_text: bool,
 }
 
+pub async fn canonical_chunk_ids(config: &Config) -> Result<HashSet<String>> {
+    let release = delivery::resolve(&config.data_root)?;
+    let pool = db::connect(config).await?;
+    let chunks = dedupe_chunks(load_core_chunks(&pool, &release.delivery_dir).await?);
+    Ok(chunks.into_iter().map(|chunk| chunk.chunk_id).collect())
+}
+
 pub async fn reembed(config: &Config) -> Result<u64> {
     let release = delivery::resolve(&config.data_root)?;
     let pool = db::connect(config).await?;
-    let chunks = load_core_chunks(&pool, &release.delivery_dir).await?;
+    let chunks = dedupe_chunks(load_core_chunks(&pool, &release.delivery_dir).await?);
     import_vectors(config, &chunks).await?;
     Ok(chunks.len() as u64)
 }
@@ -98,23 +105,23 @@ pub async fn run(config: &Config, options: ImportOptions) -> Result<ImportReport
     let started = Instant::now();
     let documents = import_documents(&pool, &release.delivery_dir).await?;
     let chunks = load_core_chunks(&pool, &release.delivery_dir).await?;
+    let chunk_count = chunks.len() as u64;
     insert_all_chunks(&pool, &chunks).await?;
+    let indexed_chunks = dedupe_chunks(chunks);
 
     if !options.skip_index {
         let index_started = Instant::now();
-        TantivyIndex::rebuild(&config.tantivy_index_dir, &chunks)?;
+        TantivyIndex::rebuild(&config.tantivy_index_dir, &indexed_chunks)?;
         tracing::info!(
-            chunks = chunks.len(),
+            chunks = indexed_chunks.len(),
             elapsed_s = index_started.elapsed().as_secs(),
             "tantivy index built"
         );
     }
 
     if !options.skip_vectors {
-        import_vectors(config, &chunks).await?;
+        import_vectors(config, &indexed_chunks).await?;
     }
-
-    let chunk_count = chunks.len() as u64;
     tracing::info!(
         documents = documents.documents,
         attachments = documents.attachments,
@@ -181,6 +188,7 @@ async fn import_documents(pool: &PgPool, delivery_dir: &Path) -> Result<ImportRe
 
 async fn load_core_chunks(pool: &PgPool, delivery_dir: &Path) -> Result<Vec<ChunkRecord>> {
     let type_map = db::document_type_map(pool).await?;
+    let current_map = db::current_doc_map(pool).await?;
     let path = delivery_dir.join("chunks.jsonl.gz");
     let reader = open_jsonl(&path)?;
     let mut chunks = Vec::new();
@@ -195,7 +203,7 @@ async fn load_core_chunks(pool: &PgPool, delivery_dir: &Path) -> Result<Vec<Chun
         if clean_string(&chunk, "knowledge_pool") != CORE_POOL {
             continue;
         }
-        chunks.push(chunk_to_record(&chunk, &type_map));
+        chunks.push(chunk_to_record(&chunk, &type_map, &current_map));
         if chunks.len() % 10_000 == 0 {
             tracing::info!(chunks = chunks.len(), "core chunks loaded");
         }
@@ -278,8 +286,58 @@ async fn import_vectors(config: &Config, chunks: &[ChunkRecord]) -> Result<()> {
     Ok(())
 }
 
-fn chunk_to_record(chunk: &Value, type_map: &HashMap<String, String>) -> ChunkRecord {
+fn dedupe_chunks(chunks: Vec<ChunkRecord>) -> Vec<ChunkRecord> {
+    let mut unique: HashMap<String, ChunkRecord> = HashMap::new();
+    for chunk in chunks {
+        let key = dedupe_key(&chunk);
+        match unique.get(&key) {
+            Some(existing) if !prefer_chunk(&chunk, existing) => {}
+            _ => {
+                unique.insert(key, chunk);
+            }
+        }
+    }
+    let mut chunks: Vec<ChunkRecord> = unique.into_values().collect();
+    chunks.sort_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
+    chunks
+}
+
+fn dedupe_key(chunk: &ChunkRecord) -> String {
+    let text = chunk.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return chunk.chunk_id.clone();
+    }
+    format!(
+        "{text}\x1f{}\x1f{}\x1f{}\x1f{}",
+        chunk.title_normalized.trim(),
+        chunk.section_heading.trim(),
+        chunk.knowledge_pool,
+        chunk.visibility,
+    )
+}
+
+fn prefer_chunk(candidate: &ChunkRecord, existing: &ChunkRecord) -> bool {
+    if candidate.is_current != existing.is_current {
+        return candidate.is_current;
+    }
+    if candidate.authority_tier != existing.authority_tier {
+        return candidate.authority_tier < existing.authority_tier;
+    }
+    let candidate_date = candidate.published_date.as_deref().unwrap_or("");
+    let existing_date = existing.published_date.as_deref().unwrap_or("");
+    if candidate_date != existing_date {
+        return candidate_date > existing_date;
+    }
+    candidate.doc_id < existing.doc_id
+}
+
+fn chunk_to_record(
+    chunk: &Value,
+    type_map: &HashMap<String, String>,
+    current_map: &HashMap<String, bool>,
+) -> ChunkRecord {
     let doc_id = clean_string(chunk, "doc_id");
+    let is_current = current_map.get(&doc_id).copied().unwrap_or(true);
     let doc_type = clean_string(chunk, "doc_type");
     let refined = type_map
         .get(&doc_id)
@@ -317,6 +375,7 @@ fn chunk_to_record(chunk: &Value, type_map: &HashMap<String, String>) -> ChunkRe
         published_date: optional_text(chunk, "published_date"),
         temporal_type: clean_string(chunk, "temporal_type"),
         is_latest_in_series: bool_field(chunk, "is_latest_in_series", true),
+        is_current,
         visibility: clean_string(chunk, "visibility"),
         parent_doc_id: optional_text(chunk, "parent_doc_id"),
         audience: string_array(chunk, "audience"),
@@ -542,5 +601,61 @@ fn sanitize_json(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(sanitize_json),
         Value::Object(object) => object.values_mut().for_each(sanitize_json),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dedupe_chunks;
+    use crate::db::ChunkRecord;
+
+    fn chunk(
+        doc_id: &str,
+        text: &str,
+        title: &str,
+        visibility: &str,
+        is_current: bool,
+    ) -> ChunkRecord {
+        ChunkRecord {
+            chunk_id: format!("{doc_id}#C000"),
+            doc_id: doc_id.to_string(),
+            chunk_index: 0,
+            chunk_total: 1,
+            section_heading: String::new(),
+            text: text.to_string(),
+            embed_text: text.to_string(),
+            char_start: Some(0),
+            char_end: Some(text.chars().count() as i32),
+            title_normalized: title.to_string(),
+            source: "test".to_string(),
+            host: "test.ccnu.edu.cn".to_string(),
+            url: "https://test.ccnu.edu.cn/1".to_string(),
+            knowledge_pool: "core".to_string(),
+            doc_type: "notice".to_string(),
+            doc_type_refined: "notice".to_string(),
+            authority_tier: 1,
+            published_date: Some("2024-01-01".to_string()),
+            temporal_type: "annual".to_string(),
+            is_latest_in_series: is_current,
+            is_current,
+            visibility: visibility.to_string(),
+            parent_doc_id: None,
+            audience: vec![],
+            topic_tags: vec![],
+        }
+    }
+
+    #[test]
+    fn dedupe_prefers_current_and_preserves_filters() {
+        let chunks = vec![
+            chunk("DOC-a", "same text", "same title", "public", false),
+            chunk("DOC-b", "same text", "same title", "public", true),
+            chunk("DOC-c", "same text", "same title", "project", true),
+            chunk("DOC-d", "same text", "other title", "public", true),
+        ];
+        let deduped = dedupe_chunks(chunks);
+        assert_eq!(deduped.len(), 3);
+        assert!(deduped.iter().any(|chunk| chunk.doc_id == "DOC-b"));
+        assert!(!deduped.iter().any(|chunk| chunk.doc_id == "DOC-a"));
     }
 }

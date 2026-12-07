@@ -38,6 +38,7 @@ pub struct Fields {
     pub authority_tier: Field,
     pub published_date: Field,
     pub is_latest_in_series: Field,
+    pub is_current: Field,
     pub audience: Field,
 }
 
@@ -179,6 +180,10 @@ fn build_schema() -> (Schema, Fields) {
         builder.add_u64_field("published_date", NumericOptions::default().set_fast());
     let is_latest_in_series =
         builder.add_bool_field("is_latest_in_series", NumericOptions::default().set_fast());
+    let is_current = builder.add_bool_field(
+        "is_current",
+        NumericOptions::default().set_indexed().set_fast(),
+    );
     let audience = builder.add_text_field("audience", STRING | STORED);
     let schema = builder.build();
     (
@@ -196,6 +201,7 @@ fn build_schema() -> (Schema, Fields) {
             authority_tier,
             published_date,
             is_latest_in_series,
+            is_current,
             audience,
         },
     )
@@ -227,6 +233,7 @@ fn fields_from_schema(schema: &Schema) -> Result<Fields> {
         authority_tier: schema.get_field("authority_tier")?,
         published_date: schema.get_field("published_date")?,
         is_latest_in_series: schema.get_field("is_latest_in_series")?,
+        is_current: schema.get_field("is_current")?,
         audience: schema.get_field("audience")?,
     })
 }
@@ -247,6 +254,7 @@ fn to_document(fields: Fields, chunk: &ChunkRecord) -> TantivyDocument {
     document.add_u64(fields.authority_tier, chunk.authority_tier as u64);
     document.add_u64(fields.published_date, published_date_value(chunk));
     document.add_bool(fields.is_latest_in_series, chunk.is_latest_in_series);
+    document.add_bool(fields.is_current, chunk.is_current);
     for audience in &chunk.audience {
         document.add_text(fields.audience, audience);
     }
