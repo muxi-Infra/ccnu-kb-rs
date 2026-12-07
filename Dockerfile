@@ -5,6 +5,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
+ENV CARGO_NET_RETRY=10
+ENV CARGO_HTTP_TIMEOUT=300
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migrations ./migrations
