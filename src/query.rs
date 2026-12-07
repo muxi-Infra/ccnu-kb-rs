@@ -16,6 +16,7 @@ const TOPIC_BOOST: f32 = 2.5;
 const SECTION_BOOST: f32 = 1.5;
 const TEXT_BOOST: f32 = 1.0;
 const QUOTE_BOOST: f32 = 8.0;
+const CURRENT_BOOST: f32 = 2.0;
 
 pub struct QuerySpec<'a> {
     pub request: &'a SearchRequest,
@@ -90,6 +91,15 @@ pub fn build(index: &Index, fields: Fields, spec: &QuerySpec<'_>) -> Result<Box<
             clauses.push((Occur::MustNot, token_union(fields, &tokens)));
         }
     }
+
+    let current = TermQuery::new(
+        Term::from_field_bool(fields.is_current, true),
+        IndexRecordOption::Basic,
+    );
+    clauses.push((
+        Occur::Should,
+        Box::new(BoostQuery::new(Box::new(current), CURRENT_BOOST)),
+    ));
 
     let pools = normalized_pools(&request.pools);
     clauses.push((Occur::Must, term_union(fields.knowledge_pool, &pools)));

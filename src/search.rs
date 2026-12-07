@@ -128,24 +128,52 @@ pub async fn execute(
         .unwrap_or_default();
 
     let allowed = state.config.app_mode.allowed_visibilities();
-    let filtered: Vec<Candidate> = candidates
+    let mut ranked: Vec<(Candidate, DocumentRow)> = candidates
         .into_iter()
-        .filter(|candidate| {
-            let Some(document) = documents.get(&candidate.doc_id) else {
-                return false;
-            };
+        .filter_map(|candidate| {
+            let document = documents.remove(&candidate.doc_id)?;
             if !allowed.contains(&document.visibility.as_str()) {
-                return false;
+                return None;
             }
-            keyword_matches(&request, document, headings.get(&candidate.doc_id))
+            if !keyword_matches(&request, &document, headings.get(&candidate.doc_id)) {
+                return None;
+            }
+            Some((candidate, document))
         })
         .collect();
 
+    ranked.sort_by(
+        |(left_candidate, left_document), (right_candidate, right_document)| {
+            right_document
+                .is_current
+                .cmp(&left_document.is_current)
+                .then_with(|| {
+                    right_candidate
+                        .score
+                        .partial_cmp(&left_candidate.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| left_candidate.doc_id.cmp(&right_candidate.doc_id))
+        },
+    );
+
+    let mut seen_content = HashSet::new();
+    ranked.retain(|(_, document)| {
+        if document.content_hash.is_empty() {
+            return true;
+        }
+        seen_content.insert((
+            document.content_hash.clone(),
+            document.visibility.clone(),
+            document.knowledge_pool.clone(),
+        ))
+    });
+
     let page_size = request.page_size.unwrap_or(DEFAULT_PAGE_SIZE) as usize;
-    let offset = offset.min(filtered.len());
-    let end = (offset + page_size).min(filtered.len());
-    let page = &filtered[offset..end];
-    let next_cursor = if end < filtered.len() {
+    let offset = offset.min(ranked.len());
+    let end = (offset + page_size).min(ranked.len());
+    let page = &ranked[offset..end];
+    let next_cursor = if end < ranked.len() {
         Some(cursor::encode(end, &fingerprint))
     } else {
         None
@@ -153,10 +181,7 @@ pub async fn execute(
     let needles = snippet_needles(&request);
 
     let mut items = Vec::with_capacity(page.len());
-    for candidate in page {
-        let Some(document) = documents.remove(&candidate.doc_id) else {
-            continue;
-        };
+    for (candidate, document) in page {
         let text = candidate
             .hit_text
             .as_deref()
