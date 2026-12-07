@@ -17,10 +17,16 @@ const SECTION_BOOST: f32 = 1.5;
 const TEXT_BOOST: f32 = 1.0;
 const QUOTE_BOOST: f32 = 8.0;
 const CURRENT_BOOST: f32 = 2.0;
+const SUMMARY_BOOST: f32 = 2.0;
+const KEY_FACT_BOOST: f32 = 2.0;
+const PARENT_TITLE_BOOST: f32 = 2.0;
+const PARENT_SOURCE_BOOST: f32 = 1.5;
+const ATTACHMENT_BOOST: f32 = 8.0;
 
 pub struct QuerySpec<'a> {
     pub request: &'a SearchRequest,
     pub allowed_visibilities: &'a [&'a str],
+    pub attachment_intent: bool,
 }
 
 pub fn build(index: &Index, fields: Fields, spec: &QuerySpec<'_>) -> Result<Box<dyn Query>> {
@@ -100,6 +106,16 @@ pub fn build(index: &Index, fields: Fields, spec: &QuerySpec<'_>) -> Result<Box<
         Occur::Should,
         Box::new(BoostQuery::new(Box::new(current), CURRENT_BOOST)),
     ));
+    if spec.attachment_intent {
+        let attachment = TermQuery::new(
+            Term::from_field_bool(fields.is_attachment, true),
+            IndexRecordOption::Basic,
+        );
+        clauses.push((
+            Occur::Should,
+            Box::new(BoostQuery::new(Box::new(attachment), ATTACHMENT_BOOST)),
+        ));
+    }
 
     let pools = normalized_pools(&request.pools);
     clauses.push((Occur::Must, term_union(fields.knowledge_pool, &pools)));
@@ -153,6 +169,10 @@ fn token_union(fields: Fields, tokens: &[String]) -> Box<dyn Query> {
             (fields.topic_tags, TOPIC_BOOST),
             (fields.section_heading, SECTION_BOOST),
             (fields.text, TEXT_BOOST),
+            (fields.summary, SUMMARY_BOOST),
+            (fields.key_facts, KEY_FACT_BOOST),
+            (fields.parent_title, PARENT_TITLE_BOOST),
+            (fields.parent_source, PARENT_SOURCE_BOOST),
         ] {
             let term = Term::from_field_text(field, token);
             let query = TermQuery::new(term, IndexRecordOption::WithFreqs);
@@ -172,6 +192,10 @@ fn phrase_union(fields: Fields, tokens: &[String]) -> Box<dyn Query> {
         (fields.topic_tags, TOPIC_BOOST),
         (fields.section_heading, SECTION_BOOST),
         (fields.text, TEXT_BOOST),
+        (fields.summary, SUMMARY_BOOST),
+        (fields.key_facts, KEY_FACT_BOOST),
+        (fields.parent_title, PARENT_TITLE_BOOST),
+        (fields.parent_source, PARENT_SOURCE_BOOST),
     ] {
         let terms = tokens
             .iter()
@@ -198,7 +222,7 @@ fn term_union<T: AsRef<str>>(field: Field, values: &[T]) -> Box<dyn Query> {
     ))
 }
 
-fn quoted_segments(text: &str) -> Vec<String> {
+pub fn quoted_segments(text: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current: Option<String> = None;
     for character in text.chars() {

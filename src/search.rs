@@ -21,6 +21,7 @@ const DEFAULT_PAGE_SIZE: u16 = 10;
 const MAX_PAGE_SIZE: u16 = 50;
 const SNIPPET_BEFORE: usize = 30;
 const SNIPPET_AFTER: usize = 120;
+const ATTACHMENT_PHRASE_BONUS: f64 = 0.02;
 const ALLOWED_POOLS: [&str; 4] = ["core", "academic", "news_archive", "publicity"];
 
 #[derive(Debug, Clone)]
@@ -52,12 +53,14 @@ pub async fn execute(
         ));
     };
 
+    let attachment_intent = has_attachment_intent(&request);
     let query = query::build(
         &index.index,
         index.fields,
         &QuerySpec {
             request: &request,
             allowed_visibilities: state.config.app_mode.allowed_visibilities(),
+            attachment_intent,
         },
     )
     .map_err(|error| ApiError::validation(request_id, format!("q: {error}")))?;
@@ -123,7 +126,17 @@ pub async fn execute(
         .into_iter()
         .map(|document| (document.doc_id.clone(), document))
         .collect();
-    let headings = db::get_section_headings(&state.pool, &candidate_ids)
+
+    if attachment_intent {
+        expand_parent_attachments(state, &request, &mut candidates, &mut documents, request_id)
+            .await?;
+    }
+
+    let expanded_ids: Vec<String> = candidates
+        .iter()
+        .map(|candidate| candidate.doc_id.clone())
+        .collect();
+    let headings = db::get_section_headings(&state.pool, &expanded_ids)
         .await
         .unwrap_or_default();
 
@@ -142,6 +155,52 @@ pub async fn execute(
         })
         .collect();
 
+    if attachment_intent {
+        for (candidate, document) in &mut ranked {
+            if document.is_attachment() {
+                candidate.score += attachment_phrase_bonus(document, &request);
+            }
+        }
+    }
+
+    let mut grouped: HashMap<(String, String, String), (Candidate, DocumentRow)> = HashMap::new();
+    for (candidate, document) in ranked {
+        let key = (
+            document.content_hash.clone(),
+            document.visibility.clone(),
+            document.knowledge_pool.clone(),
+        );
+        if document.content_hash.is_empty() {
+            grouped.insert(
+                (document.doc_id.clone(), String::new(), String::new()),
+                (candidate, document),
+            );
+            continue;
+        }
+        if let Some((existing_candidate, existing_document)) = grouped.get_mut(&key) {
+            let score = candidate.score.max(existing_candidate.score);
+            let hit_text = if candidate.score >= existing_candidate.score {
+                candidate.hit_text.clone()
+            } else {
+                existing_candidate.hit_text.clone()
+            };
+            if prefer_result_document(&document, existing_document) {
+                *existing_candidate = Candidate {
+                    doc_id: document.doc_id.clone(),
+                    score,
+                    hit_text,
+                };
+                *existing_document = document;
+            } else {
+                existing_candidate.score = score;
+                existing_candidate.hit_text = hit_text;
+            }
+        } else {
+            grouped.insert(key, (candidate, document));
+        }
+    }
+
+    let mut ranked: Vec<(Candidate, DocumentRow)> = grouped.into_values().collect();
     ranked.sort_by(
         |(left_candidate, left_document), (right_candidate, right_document)| {
             right_document
@@ -156,18 +215,6 @@ pub async fn execute(
                 .then_with(|| left_candidate.doc_id.cmp(&right_candidate.doc_id))
         },
     );
-
-    let mut seen_content = HashSet::new();
-    ranked.retain(|(_, document)| {
-        if document.content_hash.is_empty() {
-            return true;
-        }
-        seen_content.insert((
-            document.content_hash.clone(),
-            document.visibility.clone(),
-            document.knowledge_pool.clone(),
-        ))
-    });
 
     let page_size = request.page_size.unwrap_or(DEFAULT_PAGE_SIZE) as usize;
     let offset = offset.min(ranked.len());
@@ -209,6 +256,158 @@ pub async fn execute(
         vector_used,
         took_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+async fn expand_parent_attachments(
+    state: &AppState,
+    request: &SearchRequest,
+    candidates: &mut Vec<Candidate>,
+    documents: &mut HashMap<String, DocumentRow>,
+    request_id: &str,
+) -> ApiResult<()> {
+    let parent_ids: Vec<String> = candidates
+        .iter()
+        .take(20)
+        .filter(|candidate| documents.contains_key(&candidate.doc_id))
+        .map(|candidate| candidate.doc_id.clone())
+        .collect();
+    if parent_ids.is_empty() {
+        return Ok(());
+    }
+    let links = db::get_attachment_links(&state.pool, &parent_ids)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "failed to fetch attachment links");
+            ApiError::dependency_unavailable(request_id, "数据库不可用")
+        })?;
+    let parent_scores: HashMap<String, f64> = candidates
+        .iter()
+        .take(20)
+        .map(|candidate| (candidate.doc_id.clone(), candidate.score))
+        .collect();
+    let child_ids: Vec<String> = links
+        .values()
+        .flatten()
+        .filter(|id| !documents.contains_key(*id))
+        .cloned()
+        .collect();
+    if child_ids.is_empty() {
+        return Ok(());
+    }
+    let children = db::get_documents(&state.pool, &child_ids)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "failed to fetch attachment documents");
+            ApiError::dependency_unavailable(request_id, "数据库不可用")
+        })?;
+    let mut seen: HashSet<String> = HashSet::new();
+    for child in children {
+        if !seen.insert(child.doc_id.clone()) {
+            continue;
+        }
+        let parent_id = child.parent_doc_id.as_deref().unwrap_or_default();
+        let parent_score = parent_scores.get(parent_id).copied().unwrap_or(0.0);
+        if parent_score <= 0.0 {
+            continue;
+        }
+        let score = parent_score * 0.98 + 0.005;
+        if !request.pools.is_empty() && !request.pools.contains(&child.knowledge_pool) {
+            continue;
+        }
+        documents.insert(child.doc_id.clone(), child.clone());
+        candidates.push(Candidate {
+            doc_id: child.doc_id,
+            score,
+            hit_text: None,
+        });
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .partial_cmp(&left.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.doc_id.cmp(&right.doc_id))
+    });
+    candidates.truncate(CANDIDATE_LIMIT);
+    Ok(())
+}
+
+fn attachment_phrase_bonus(document: &DocumentRow, request: &SearchRequest) -> f64 {
+    let mut phrases = Vec::new();
+    if let Some(q) = request.q.as_ref() {
+        phrases.extend(crate::query::quoted_segments(q));
+    }
+    if let Some(keywords) = request.keywords.as_ref() {
+        phrases.extend(keywords.phrases.iter().cloned());
+        phrases.extend(keywords.all.iter().cloned());
+    }
+    if phrases.is_empty() {
+        return 0.0;
+    }
+    let haystack = format!(
+        "{}\n{}\n{}\n{}",
+        document.display_title(),
+        document.summary,
+        document.key_fact_strings().join("\n"),
+        document.body_clean
+    )
+    .to_lowercase();
+    if phrases
+        .iter()
+        .map(|phrase| phrase.trim().to_lowercase())
+        .filter(|phrase| !phrase.is_empty())
+        .any(|phrase| haystack.contains(&phrase))
+    {
+        ATTACHMENT_PHRASE_BONUS
+    } else {
+        0.0
+    }
+}
+
+fn prefer_result_document(candidate: &DocumentRow, existing: &DocumentRow) -> bool {
+    if candidate.is_current != existing.is_current {
+        return candidate.is_current;
+    }
+    if candidate.authority_tier != existing.authority_tier {
+        return candidate.authority_tier < existing.authority_tier;
+    }
+    let candidate_date = candidate.published_date_string().unwrap_or_default();
+    let existing_date = existing.published_date_string().unwrap_or_default();
+    if candidate_date != existing_date {
+        return candidate_date > existing_date;
+    }
+    candidate.doc_id < existing.doc_id
+}
+
+fn has_attachment_intent(request: &SearchRequest) -> bool {
+    let mut text = String::new();
+    if let Some(q) = request.q.as_ref() {
+        text.push_str(q);
+    }
+    if let Some(keywords) = request.keywords.as_ref() {
+        for value in keywords
+            .all
+            .iter()
+            .chain(keywords.any.iter())
+            .chain(keywords.phrases.iter())
+        {
+            text.push_str(value);
+        }
+    }
+    [
+        "附件",
+        "文件",
+        "表格",
+        "报名表",
+        "审批表",
+        "申请表",
+        "自查表",
+        "申报表",
+        "名单",
+        "材料",
+    ]
+    .iter()
+    .any(|keyword| text.contains(keyword))
 }
 
 fn normalize_request(mut request: SearchRequest, request_id: &str) -> ApiResult<SearchRequest> {
