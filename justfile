@@ -27,11 +27,32 @@ run:
 openapi:
     cargo run -- openapi
 
+services:
+    docker compose up -d postgres qdrant minio
+
+app:
+    docker compose up -d --build app
+
 up:
     docker compose up -d --build
 
 down:
     docker compose down
 
+ps:
+    docker compose ps
+
 logs:
     docker compose logs -f app
+
+import:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker import --scope core
+
+import-text:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker import --scope core --skip-vectors
+
+verify:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker verify
+
+counts:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker counts

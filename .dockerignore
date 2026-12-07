@@ -1,0 +1,8 @@
+target
+data
+docs
+runtime
+.cargo-home
+.git
+.env
+.env.*
