@@ -46,10 +46,10 @@ logs:
     docker compose logs -f app
 
 import:
-    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker import --scope core
-
-import-text:
     docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker import --scope core --skip-vectors
+
+reembed:
+    docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker reembed
 
 verify:
     docker compose run --rm --entrypoint /usr/local/bin/ccnu-kb worker verify
