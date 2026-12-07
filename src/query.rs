@@ -15,6 +15,7 @@ const TITLE_BOOST: f32 = 3.0;
 const TOPIC_BOOST: f32 = 2.5;
 const SECTION_BOOST: f32 = 1.5;
 const TEXT_BOOST: f32 = 1.0;
+const QUOTE_BOOST: f32 = 8.0;
 
 pub struct QuerySpec<'a> {
     pub request: &'a SearchRequest,
@@ -40,7 +41,18 @@ pub fn build(index: &Index, fields: Fields, spec: &QuerySpec<'_>) -> Result<Box<
         if tokens.is_empty() {
             return Err(anyhow!("查询没有可检索的词"));
         }
-        clauses.push((Occur::Must, token_union(fields, &tokens)));
+        let mut query_parts = vec![token_union(fields, &tokens)];
+        for quote in quoted_segments(q) {
+            let quote_tokens = analyze(&mut analyzer, &quote);
+            if quote_tokens.is_empty() {
+                continue;
+            }
+            query_parts.push(Box::new(BoostQuery::new(
+                phrase_union(fields, &quote_tokens),
+                QUOTE_BOOST,
+            )));
+        }
+        clauses.push((Occur::Must, Box::new(BooleanQuery::union(query_parts))));
     }
 
     if let Some(keywords) = request.keywords.as_ref() {
@@ -176,6 +188,31 @@ fn term_union<T: AsRef<str>>(field: Field, values: &[T]) -> Box<dyn Query> {
     ))
 }
 
+fn quoted_segments(text: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current: Option<String> = None;
+    for character in text.chars() {
+        match (current.is_some(), character) {
+            (false, '“' | '"') => current = Some(String::new()),
+            (true, '”' | '"') => {
+                if let Some(segment) = current.take() {
+                    let segment = segment.trim().to_string();
+                    if !segment.is_empty() {
+                        segments.push(segment);
+                    }
+                }
+            }
+            (true, _) => {
+                if let Some(segment) = current.as_mut() {
+                    segment.push(character);
+                }
+            }
+            (false, _) => {}
+        }
+    }
+    segments
+}
+
 fn normalized_pools(pools: &[String]) -> Vec<String> {
     let pools: Vec<String> = pools
         .iter()
@@ -186,5 +223,23 @@ fn normalized_pools(pools: &[String]) -> Vec<String> {
         vec!["core".to_string()]
     } else {
         pools
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted_segments;
+
+    #[test]
+    fn extracts_chinese_quoted_phrases() {
+        assert_eq!(
+            quoted_segments("关于“队伍名称”的具体内容和“南湖杯”的通知"),
+            vec!["队伍名称".to_string(), "南湖杯".to_string()]
+        );
+    }
+
+    #[test]
+    fn ignores_unclosed_quotes() {
+        assert!(quoted_segments("关于“未闭合的短语").is_empty());
     }
 }
