@@ -30,6 +30,10 @@ impl AppMode {
             Self::Public => &["public"],
         }
     }
+
+    pub fn allows(self, visibility: &str) -> bool {
+        self.allowed_visibilities().contains(&visibility)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +73,7 @@ pub struct Config {
     pub postgres_dsn: String,
     pub qdrant_url: String,
     pub qdrant_api_key: Option<String>,
+    pub qdrant_collection: String,
     pub minio_endpoint: String,
     pub minio_access_key: Option<String>,
     pub minio_secret_key: Option<String>,
@@ -96,6 +101,7 @@ impl Config {
         let postgres_dsn = normalize_postgres_dsn(&env_required("POSTGRES_DSN")?);
         let qdrant_url = env_or("QDRANT_URL", "http://qdrant:6333");
         let qdrant_api_key = env_opt("QDRANT_API_KEY");
+        let qdrant_collection = env_or("QDRANT_COLLECTION", "ccnu_chunks");
         let minio_endpoint = env_or("MINIO_ENDPOINT", "http://minio:9000");
         let minio_access_key = env_opt("MINIO_ACCESS_KEY");
         let minio_secret_key = env_opt("MINIO_SECRET_KEY");
@@ -119,6 +125,7 @@ impl Config {
             postgres_dsn,
             qdrant_url,
             qdrant_api_key,
+            qdrant_collection,
             minio_endpoint,
             minio_access_key,
             minio_secret_key,
@@ -257,6 +264,7 @@ mod tests {
             postgres_dsn: "postgresql://kb:kb@postgres:5432/kb".to_string(),
             qdrant_url: "http://qdrant:6333".to_string(),
             qdrant_api_key: None,
+            qdrant_collection: "ccnu_chunks".to_string(),
             minio_endpoint: "http://minio:9000".to_string(),
             minio_access_key: None,
             minio_secret_key: None,

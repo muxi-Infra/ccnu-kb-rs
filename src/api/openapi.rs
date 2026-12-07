@@ -1,7 +1,7 @@
 use utoipa::OpenApi;
 
 use crate::{
-    api::health,
+    api::{health, records, search},
     schemas::{
         AttachmentInfo, ComponentCheck, ErrorResponse, HealthResponse, KeywordSpec, ReadyzResponse,
         RecordDetail, RecordRef, RecordRelations, SearchItem, SearchRequest, SearchResponse,
@@ -12,7 +12,13 @@ use crate::{
 #[derive(OpenApi)]
 #[openapi(
     info(title = "CCNU KB Service", version = "0.2.0"),
-    paths(health::healthz, health::root),
+    paths(
+        health::healthz,
+        health::readyz,
+        health::root,
+        search::search,
+        records::record
+    ),
     components(schemas(
         AttachmentInfo,
         ComponentCheck,

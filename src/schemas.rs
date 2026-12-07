@@ -87,9 +87,15 @@ pub struct SearchItem {
 pub struct SearchResponse {
     pub items: Vec<SearchItem>,
     pub next_cursor: Option<String>,
+    #[serde(default)]
     pub truncated: bool,
+    #[serde(default = "default_vector_used")]
     pub vector_used: bool,
     pub took_ms: u64,
+}
+
+fn default_vector_used() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -115,6 +121,7 @@ pub struct RecordRef {
 pub struct SeriesMember {
     pub id: String,
     pub title: String,
+    #[schema(required = true)]
     pub published_date: Option<String>,
     pub is_latest: bool,
 }
@@ -148,6 +155,7 @@ pub struct RecordDetail {
     pub summary: String,
     pub content: String,
     pub url: String,
+    #[schema(required = true)]
     pub published_date: Option<String>,
     pub knowledge_pool: String,
     pub doc_type: String,
@@ -159,6 +167,7 @@ pub struct RecordDetail {
     pub audience: Vec<String>,
     pub topic_tags: Vec<String>,
     pub key_facts: Vec<String>,
+    #[schema(required = true)]
     pub parse_status: Option<String>,
     pub content_hash: String,
     pub attachments: Vec<AttachmentInfo>,

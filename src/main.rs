@@ -1,8 +1,17 @@
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand};
 use tokio::net::TcpListener;
 
-use ccnu_kb::{api, config::Config, logging, state::AppState};
+use ccnu_kb::{
+    api,
+    config::Config,
+    db, delivery,
+    import::{self, ImportOptions},
+    index::TantivyIndex,
+    logging,
+    qdrant::QdrantClient,
+    state::AppState,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "ccnu-kb", version, about = "CCNU knowledge base service")]
@@ -14,13 +23,33 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Serve,
+    Import(ImportArgs),
+    Reembed,
+    Verify,
+    Counts,
     Openapi,
+}
+
+#[derive(Debug, Args)]
+struct ImportArgs {
+    #[arg(long, default_value = "core")]
+    scope: String,
+    #[arg(long)]
+    skip_verify: bool,
+    #[arg(long)]
+    skip_index: bool,
+    #[arg(long)]
+    skip_vectors: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Serve => serve().await,
+        Command::Import(args) => run_import(args).await,
+        Command::Reembed => run_reembed().await,
+        Command::Verify => verify().await,
+        Command::Counts => counts().await,
         Command::Openapi => {
             println!("{}", api::openapi::to_json()?);
             Ok(())
@@ -32,13 +61,88 @@ async fn serve() -> Result<()> {
     let config = Config::from_env()?;
     logging::init(&config)?;
     let port = config.api_port;
-    let state = AppState::new(config);
+    let state = AppState::new(config)?;
     let app = api::router(state);
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!(port, "listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    Ok(())
+}
+
+async fn run_import(args: ImportArgs) -> Result<()> {
+    if args.scope != "core" {
+        bail!("only --scope core is supported");
+    }
+    let config = Config::from_env()?;
+    logging::init(&config)?;
+    let report = import::run(
+        &config,
+        ImportOptions {
+            skip_verify: args.skip_verify,
+            skip_index: args.skip_index,
+            skip_vectors: args.skip_vectors,
+        },
+    )
+    .await?;
+    println!(
+        "documents={} attachments={} chunks={}",
+        report.documents, report.attachments, report.chunks
+    );
+    Ok(())
+}
+
+async fn run_reembed() -> Result<()> {
+    let config = Config::from_env()?;
+    logging::init(&config)?;
+    let chunks = import::reembed(&config).await?;
+    println!("reembedded={chunks}");
+    Ok(())
+}
+
+async fn verify() -> Result<()> {
+    let config = Config::from_env()?;
+    logging::init(&config)?;
+    let release = delivery::resolve(&config.data_root)?;
+    let checksums = delivery::verify_checksums(&release.delivery_dir)?;
+    let documents = delivery::count_jsonl_gz(&release.delivery_dir.join("documents.jsonl.gz"))?;
+    let chunks = delivery::count_jsonl_gz(&release.delivery_dir.join("chunks.jsonl.gz"))?;
+    println!(
+        "run_id={} checksums={} documents={} chunks={} expected_documents={} expected_chunks={}",
+        release.run_id,
+        checksums.len(),
+        documents,
+        chunks,
+        release.documents_count,
+        release.chunks_count
+    );
+    if release.documents_count != 0 && documents != release.documents_count {
+        bail!("document count mismatch");
+    }
+    if release.chunks_count != 0 && chunks != release.chunks_count {
+        bail!("chunk count mismatch");
+    }
+    Ok(())
+}
+
+async fn counts() -> Result<()> {
+    let config = Config::from_env()?;
+    logging::init(&config)?;
+    let pool = db::connect(&config).await?;
+    let counts = db::counts(&pool).await?;
+    let tantivy = TantivyIndex::open(&config.tantivy_index_dir)
+        .map(|index| index.num_docs().to_string())
+        .unwrap_or_else(|error| format!("error:{error}"));
+    let qdrant = QdrantClient::new(&config)
+        .count(&config.qdrant_collection)
+        .await
+        .map(|count| count.to_string())
+        .unwrap_or_else(|error| format!("error:{error}"));
+    println!(
+        "documents={} attachments={} chunks={} tantivy={} qdrant={}",
+        counts.documents, counts.attachments, counts.chunks, tantivy, qdrant
+    );
     Ok(())
 }
 
