@@ -229,11 +229,28 @@ async fn import_vectors(config: &Config, chunks: &[ChunkRecord]) -> Result<()> {
         .ensure_collection(&config.qdrant_collection, config.embedding_dim)
         .await?;
 
+    let existing = qdrant.chunk_ids(&config.qdrant_collection).await?;
+    let pending: Vec<usize> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, chunk)| !existing.contains(&chunk.chunk_id))
+        .map(|(index, _)| index)
+        .collect();
+    if pending.is_empty() {
+        tracing::info!(existing = existing.len(), "all vectors already exist");
+        return Ok(());
+    }
+    tracing::info!(
+        existing = existing.len(),
+        pending = pending.len(),
+        "vector rebuild plan"
+    );
+
     let batch_size = embedding.batch_size().max(1);
     let concurrency = embedding.concurrency().max(1);
-    let batches: Vec<Vec<usize>> = (0..chunks.len())
-        .step_by(batch_size)
-        .map(|start| (start..(start + batch_size).min(chunks.len())).collect())
+    let batches: Vec<Vec<usize>> = pending
+        .chunks(batch_size)
+        .map(|batch| batch.to_vec())
         .collect();
     let chunks = Arc::new(chunks.to_vec());
     let collection = config.qdrant_collection.clone();
@@ -261,6 +278,12 @@ async fn import_vectors(config: &Config, chunks: &[ChunkRecord]) -> Result<()> {
                     })
                     .collect();
                 qdrant.upsert(&collection, &points).await?;
+                if config.embedding_request_interval_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        config.embedding_request_interval_ms,
+                    ))
+                    .await;
+                }
                 Ok::<usize, anyhow::Error>(points.len())
             }
         })
@@ -269,7 +292,7 @@ async fn import_vectors(config: &Config, chunks: &[ChunkRecord]) -> Result<()> {
     let mut embedded = 0usize;
     while let Some(result) = results.next().await {
         embedded += result?;
-        if embedded % 2000 < batch_size {
+        if embedded % 100 < batch_size {
             tracing::info!(
                 embedded,
                 elapsed_s = started.elapsed().as_secs(),

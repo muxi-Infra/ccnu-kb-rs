@@ -36,6 +36,7 @@ fn test_config(index_dir: PathBuf) -> Config {
         embedding_concurrency: 4,
         embedding_timeout_secs: 60,
         embedding_max_retries: 3,
+        embedding_request_interval_ms: 0,
         tantivy_index_dir: index_dir,
         log_level: "warn".to_string(),
         log_json: false,

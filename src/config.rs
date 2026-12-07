@@ -86,6 +86,7 @@ pub struct Config {
     pub embedding_concurrency: usize,
     pub embedding_timeout_secs: u64,
     pub embedding_max_retries: usize,
+    pub embedding_request_interval_ms: u64,
     pub tantivy_index_dir: PathBuf,
     pub log_level: String,
     pub log_json: bool,
@@ -114,6 +115,7 @@ impl Config {
         let embedding_concurrency = parse_env("EMBEDDING_CONCURRENCY", 4usize)?;
         let embedding_timeout_secs = parse_env("EMBEDDING_TIMEOUT_SECS", 60u64)?;
         let embedding_max_retries = parse_env("EMBEDDING_MAX_RETRIES", 3usize)?;
+        let embedding_request_interval_ms = parse_env("EMBEDDING_REQUEST_INTERVAL_MS", 0u64)?;
         let tantivy_index_dir = PathBuf::from(env_or("TANTIVY_INDEX_DIR", "/data/tantivy"));
         let log_level = env_or("LOG_LEVEL", "info");
         let log_json = env_bool("LOG_JSON", false);
@@ -138,6 +140,7 @@ impl Config {
             embedding_concurrency,
             embedding_timeout_secs,
             embedding_max_retries,
+            embedding_request_interval_ms,
             tantivy_index_dir,
             log_level,
             log_json,
@@ -277,6 +280,7 @@ mod tests {
             embedding_concurrency: 4,
             embedding_timeout_secs: 60,
             embedding_max_retries: 3,
+            embedding_request_interval_ms: 0,
             tantivy_index_dir: PathBuf::from("/data/tantivy"),
             log_level: "info".to_string(),
             log_json: false,

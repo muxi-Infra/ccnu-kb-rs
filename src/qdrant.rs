@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, Method, StatusCode};
@@ -145,6 +145,20 @@ impl QdrantClient {
             }
         }
         Ok(points)
+    }
+
+    pub async fn chunk_ids(&self, name: &str) -> Result<HashSet<String>> {
+        let points = self.scroll_all(name).await?;
+        Ok(points
+            .into_iter()
+            .filter_map(|point| {
+                point
+                    .payload
+                    .get("chunk_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect())
     }
 
     pub async fn delete_points(&self, name: &str, ids: &[String]) -> Result<()> {
