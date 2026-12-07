@@ -73,15 +73,24 @@ impl TantivyIndex {
 
     pub fn rebuild(path: &Path, chunks: &[ChunkRecord]) -> Result<Self> {
         if path.exists() {
-            std::fs::remove_dir_all(path)
-                .with_context(|| format!("failed to clear {}", path.display()))?;
+            for entry in std::fs::read_dir(path)
+                .with_context(|| format!("failed to read {}", path.display()))?
+            {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(entry.path())?;
+                } else {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+        } else {
+            std::fs::create_dir_all(path)
+                .with_context(|| format!("failed to create {}", path.display()))?;
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        std::fs::create_dir_all(path)
-            .with_context(|| format!("failed to create {}", path.display()))?;
         let (schema, fields) = build_schema();
         let index = Index::create_in_dir(path, schema)
             .with_context(|| format!("failed to create tantivy index {}", path.display()))?;
@@ -259,23 +268,4 @@ fn text_value(document: &TantivyDocument, field: Field) -> String {
         .and_then(|value| value.as_str())
         .unwrap_or_default()
         .to_string()
-}
-
-#[cfg(test)]
-mod tokenizer_tests {
-    use super::*;
-    use tantivy::tokenizer::{TokenStream, Tokenizer};
-
-    #[test]
-    fn inspect_jieba_tokens() {
-        let mut tokenizer = JiebaTokenizer::default();
-        for text in ["转专业", "转专业怎么申请", "跨学院转专业怎么申请"] {
-            let mut stream = tokenizer.token_stream(text);
-            let mut tokens = Vec::new();
-            while stream.advance() {
-                tokens.push(stream.token().text.clone());
-            }
-            println!("{text}: {tokens:?}");
-        }
-    }
 }
