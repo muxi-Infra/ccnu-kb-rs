@@ -3,12 +3,13 @@ name: ccnu-kb-rs
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:${PG_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,25 +20,29 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
     ports:
-      - "6333:6333"
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
     volumes:
       - qdrantdata:/qdrant/storage
 
   minio:
     image: bitnamilegacy/minio:latest
+    restart: unless-stopped
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
       MINIO_DEFAULT_BUCKETS: reports
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - miniodata:/bitnami/minio/data
 
   app:
+    image: ${APP_IMAGE:-ccnu-kb-rs:local}
     build: .
+    restart: unless-stopped
     command: ["serve"]
     env_file: .env
     environment:
@@ -47,7 +52,7 @@ services:
       DATA_ROOT: /data
       TANTIVY_INDEX_DIR: /data/tantivy
     ports:
-      - "8000:8000"
+      - "${API_BIND:-0.0.0.0}:${API_PORT:-8000}:8000"
     volumes:
       - ./data/ccnu_kb:/data/ccnu_kb:ro
       - tantivy:/data/tantivy
@@ -60,7 +65,9 @@ services:
         condition: service_started
 
   worker:
+    image: ${APP_IMAGE:-ccnu-kb-rs:local}
     build: .
+    restart: unless-stopped
     command: ["idle"]
     healthcheck:
       disable: true
