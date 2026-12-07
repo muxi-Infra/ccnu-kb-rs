@@ -28,6 +28,8 @@ enum Command {
     Verify,
     Counts,
     Openapi,
+    Healthcheck,
+    Idle,
 }
 
 #[derive(Debug, Args)]
@@ -54,6 +56,8 @@ async fn main() -> Result<()> {
             println!("{}", api::openapi::to_json()?);
             Ok(())
         }
+        Command::Healthcheck => healthcheck().await,
+        Command::Idle => idle().await,
     }
 }
 
@@ -144,6 +148,22 @@ async fn counts() -> Result<()> {
         counts.documents, counts.attachments, counts.chunks, tantivy, qdrant
     );
     Ok(())
+}
+
+async fn healthcheck() -> Result<()> {
+    let port = std::env::var("API_PORT").unwrap_or_else(|_| "8000".to_string());
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/v1/healthz")).await?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        bail!("healthcheck failed with {}", response.status())
+    }
+}
+
+async fn idle() -> Result<()> {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
 }
 
 async fn shutdown_signal() {
