@@ -1,0 +1,7 @@
+/target
+/docs
+/data
+/runtime
+/.cargo-home
+.env
+.env.*
